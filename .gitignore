@@ -1,0 +1,38 @@
+## Build output
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+*.binlog
+*.user
+*.suo
+*.userosscache
+*.userprefs
+
+## Visual Studio
+.vs/
+*.vsdoc
+*.cache
+*.ps1x
+
+## Installer output
+installer/Output/
+
+## Release packages
+dist/
+
+## Local configuration
+## labsync-master.env is tracked on purpose: it holds the deployment defaults
+## (server URL + update channel) and must contain no secrets.
+## Keep "GitHubToken=" empty in git.
+
+## OS files
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+## Editors
+*.swp
+*~
+.vscode/
+.idea/
