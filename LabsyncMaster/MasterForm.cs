@@ -279,7 +279,7 @@ namespace LabsyncMaster
             var accountPanel = new FlowLayoutPanel
             {
                 Dock = DockStyle.Right,
-                Width = 560,
+                Width = 620,
                 FlowDirection = FlowDirection.TopDown,
                 WrapContents = false,
                 Padding = new Padding(0, 12, 18, 0),
@@ -288,7 +288,7 @@ namespace LabsyncMaster
             _roleLabel = new Label
             {
                 AutoSize = false,
-                Size = new Size(530, 24),
+                Size = new Size(594, 24),
                 TextAlign = ContentAlignment.MiddleRight,
                 ForeColor = Color.FromArgb(240, 225, 225),
                 Font = new Font("Segoe UI", 9.5f),
@@ -296,7 +296,7 @@ namespace LabsyncMaster
             var buttonRow = new FlowLayoutPanel
             {
                 FlowDirection = FlowDirection.RightToLeft,
-                Width = 540,
+                Width = 596,
                 Height = 32,
                 Margin = new Padding(0),
                 Padding = new Padding(0),
@@ -317,10 +317,11 @@ namespace LabsyncMaster
             accountPanel.Controls.Add(_roleLabel);
             accountPanel.Controls.Add(buttonRow);
 
-            header.Controls.Add(accountPanel);
             header.Controls.Add(title);
             header.Controls.Add(subtitle);
             header.Controls.Add(_versionLabel);
+            header.Controls.Add(accountPanel);
+            accountPanel.BringToFront();
 
             var body = new Panel
             {

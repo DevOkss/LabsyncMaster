@@ -4,7 +4,6 @@ using System.Configuration;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 
 namespace LabsyncMaster
 {
@@ -303,7 +302,7 @@ namespace LabsyncMaster
             {
                 try
                 {
-                    var version = Assembly.GetExecutingAssembly().GetName().Version;
+                    var version = typeof(MasterConfig).Assembly.GetName().Version;
                     return version == null ? "1.0.0" : version.ToString(3);
                 }
                 catch
