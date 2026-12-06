@@ -26,6 +26,9 @@ dist/
 ## (server URL + update channel) and must contain no secrets.
 ## Keep "GitHubToken=" empty in git.
 
+## Logo source art (processed into LabsyncMaster/Resources/logo.png and icon.ico)
+/labsyncmasterlogo.png
+
 ## OS files
 Thumbs.db
 Desktop.ini
