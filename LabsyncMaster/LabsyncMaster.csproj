@@ -65,6 +65,15 @@
     </Compile>
     <Compile Include="MasterCredentials.cs" />
     <Compile Include="MasterEnv.cs" />
+    <Compile Include="MasterScreenViewerForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="MasterScreenWallForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="MasterFileShareForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="MasterForm.cs">
       <SubType>Form</SubType>
     </Compile>

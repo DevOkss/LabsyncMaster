@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using labsync_lan;
@@ -12,12 +13,21 @@ using Newtonsoft.Json;
 
 namespace LabsyncMaster
 {
+    public sealed class LanScreenFrame
+    {
+        public string ClientId { get; set; }
+        public byte[] Jpeg { get; set; }
+        public DateTime AtUtc { get; set; }
+    }
+
     public class LanHostServer : IDisposable
     {
         private readonly int _port;
         private readonly byte[] _key;
         private readonly ConcurrentDictionary<string, ClientConnection> _clients =
             new ConcurrentDictionary<string, ClientConnection>(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, string> _screenStreams =
+            new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly object _stateSync = new object();
 
         private TcpListener _listener;
@@ -27,6 +37,7 @@ namespace LabsyncMaster
         public event Action ClientsChanged;
         public event Action<string> Log;
         public event Action<LanCommandResult> CommandCompleted;
+        public event Action<LanScreenFrame> ScreenFrame;
 
         public int Port => _port;
 
@@ -100,6 +111,7 @@ namespace LabsyncMaster
                 _listener = null;
                 clients = _clients.Values.ToList();
                 _clients.Clear();
+                _screenStreams.Clear();
             }
 
             try { cts?.Cancel(); } catch { }
@@ -157,6 +169,227 @@ namespace LabsyncMaster
                   (result.Failed > 0 ? "; " + result.Failed + " failed." : ".");
 
             return result;
+        }
+
+        public async Task<string> StartScreenStreamAsync(string clientId)
+        {
+            if (string.IsNullOrWhiteSpace(clientId))
+            {
+                return null;
+            }
+
+            ClientConnection client;
+            if (!_clients.TryGetValue(clientId, out client))
+            {
+                return null;
+            }
+
+            var streamId = Guid.NewGuid().ToString("N");
+            _screenStreams[clientId] = streamId;
+            var message = new LanMessage
+            {
+                Type = LanMessageType.ScreenStart,
+                TransferId = streamId,
+            };
+
+            try
+            {
+                await client.SendAsync(message, CancellationToken.None);
+                return streamId;
+            }
+            catch (Exception ex)
+            {
+                string ignored;
+                _screenStreams.TryRemove(clientId, out ignored);
+                Log?.Invoke("Failed to start screen view for " + client.DisplayName + ": " + ex.Message);
+                client.Close();
+                return null;
+            }
+        }
+
+        public async Task StopScreenStreamAsync(string clientId, string streamId)
+        {
+            if (string.IsNullOrWhiteSpace(clientId))
+            {
+                return;
+            }
+
+            string active;
+            if (!_screenStreams.TryGetValue(clientId, out active))
+            {
+                return;
+            }
+            if (!string.IsNullOrEmpty(streamId)
+                && !string.Equals(active, streamId, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            _screenStreams.TryRemove(clientId, out active);
+
+            ClientConnection client;
+            if (!_clients.TryGetValue(clientId, out client))
+            {
+                return;
+            }
+
+            client.ResetScreenFrame();
+            try
+            {
+                await client.SendAsync(new LanMessage
+                {
+                    Type = LanMessageType.ScreenStop,
+                    TransferId = streamId,
+                }, CancellationToken.None);
+            }
+            catch
+            {
+            }
+        }
+
+        public async Task<LanBulkResult> SendFileAsync(
+            string filePath,
+            ISet<string> clientIds,
+            Action<long> progress,
+            CancellationToken token)
+        {
+            if (string.IsNullOrWhiteSpace(filePath))
+            {
+                throw new ArgumentException("No file was selected.", nameof(filePath));
+            }
+
+            var fileInfo = new FileInfo(filePath);
+            if (!fileInfo.Exists)
+            {
+                throw new FileNotFoundException("The selected file no longer exists.", filePath);
+            }
+
+            var totalBytes = fileInfo.Length;
+            var chunkTotal = LanMedia.ChunkCount(totalBytes);
+            if (totalBytes > LanMedia.MaxFileBytes || chunkTotal < 0)
+            {
+                throw new InvalidOperationException("The file is too large to share.");
+            }
+
+            var clients = _clients.Values
+                .Where(c => clientIds == null
+                    || (c.Info?.ClientId != null && clientIds.Contains(c.Info.ClientId)))
+                .ToList();
+
+            var result = new LanBulkResult();
+            var fileName = Path.GetFileName(filePath);
+            var buffer = new byte[LanMedia.ChunkBytes];
+            long sentBytesOverall = 0;
+
+            foreach (var client in clients)
+            {
+                token.ThrowIfCancellationRequested();
+
+                var transferId = Guid.NewGuid().ToString("N");
+                FileStream stream = null;
+                SHA256 hash = null;
+                try
+                {
+                    stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    if (stream.Length != totalBytes)
+                    {
+                        throw new IOException("The file changed while sharing.");
+                    }
+                    hash = SHA256.Create();
+
+                    await client.SendAsync(new LanMessage
+                    {
+                        Type = LanMessageType.FileBegin,
+                        TransferId = transferId,
+                        FileName = fileName,
+                        FileSize = totalBytes,
+                        ChunkTotal = chunkTotal,
+                    }, token);
+
+                    var index = 0;
+                    long clientBytes = 0;
+                    while (index < chunkTotal)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var read = await stream.ReadAsync(buffer, 0, buffer.Length, token);
+                        if (read <= 0)
+                        {
+                            throw new IOException("The file changed while sharing.");
+                        }
+
+                        hash.TransformBlock(buffer, 0, read, null, 0);
+                        await client.SendAsync(new LanMessage
+                        {
+                            Type = LanMessageType.FileChunk,
+                            TransferId = transferId,
+                            ChunkIndex = index,
+                            ChunkTotal = chunkTotal,
+                            Payload = Convert.ToBase64String(buffer, 0, read),
+                        }, token);
+
+                        index++;
+                        clientBytes += read;
+                        sentBytesOverall += read;
+                        if (progress != null)
+                        {
+                            try { progress(sentBytesOverall); } catch { }
+                        }
+                    }
+
+                    if (clientBytes != totalBytes)
+                    {
+                        throw new IOException("The file changed while sharing.");
+                    }
+
+                    hash.TransformFinalBlock(new byte[0], 0, 0);
+                    await client.SendAsync(new LanMessage
+                    {
+                        Type = LanMessageType.FileEnd,
+                        TransferId = transferId,
+                        ChunkTotal = chunkTotal,
+                        Sha256 = LanMedia.ToHex(hash.Hash),
+                    }, token);
+
+                    result.Sent++;
+                }
+                catch (OperationCanceledException)
+                {
+                    await TrySendFileCancelAsync(client, transferId);
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    result.Failed++;
+                    Log?.Invoke("Failed to send file to " + client.DisplayName + ": " + ex.Message);
+                    client.Close();
+                }
+                finally
+                {
+                    try { stream?.Dispose(); } catch { }
+                    try { hash?.Dispose(); } catch { }
+                }
+            }
+
+            result.Message = result.Sent == 0
+                ? (result.Failed > 0 ? "No PC received the file." : "No target PCs were available.")
+                : "File sent to " + result.Sent + " PC(s)" +
+                  (result.Failed > 0 ? "; " + result.Failed + " failed." : ".");
+            return result;
+        }
+
+        private static async Task TrySendFileCancelAsync(ClientConnection client, string transferId)
+        {
+            try
+            {
+                await client.SendAsync(new LanMessage
+                {
+                    Type = LanMessageType.FileCancel,
+                    TransferId = transferId,
+                }, CancellationToken.None);
+            }
+            catch
+            {
+            }
         }
 
         public List<LanClientInfo> GetClients()
@@ -292,6 +525,8 @@ namespace LabsyncMaster
                     if (clientId != null && _clients.TryGetValue(clientId, out current) && ReferenceEquals(current, connection))
                     {
                         _clients.TryRemove(clientId, out _);
+                        string ignored;
+                        _screenStreams.TryRemove(clientId, out ignored);
                     }
                     connection.Dispose();
                     RaiseClientsChanged();
@@ -347,10 +582,125 @@ namespace LabsyncMaster
                 return;
             }
 
+            if (string.Equals(message.Type, LanMessageType.ScreenFrame, StringComparison.OrdinalIgnoreCase))
+            {
+                HandleScreenFrame(connection, message);
+                return;
+            }
+
             if (string.Equals(message.Type, LanMessageType.Ping, StringComparison.OrdinalIgnoreCase))
             {
                 var pong = new LanMessage { Type = LanMessageType.Pong, SentUtc = DateTime.UtcNow };
                 await connection.SendAsync(pong, token);
+            }
+        }
+
+        private void HandleScreenFrame(ClientConnection connection, LanMessage message)
+        {
+            var clientId = connection.Info?.ClientId;
+            if (string.IsNullOrWhiteSpace(clientId))
+            {
+                return;
+            }
+
+            string activeStream;
+            if (!_screenStreams.TryGetValue(clientId, out activeStream))
+            {
+                return;
+            }
+
+            var streamId = (message.TransferId ?? string.Empty).Trim();
+            if (!string.Equals(streamId, activeStream, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            var total = message.ChunkTotal ?? 0;
+            var index = message.ChunkIndex ?? -1;
+            var frameId = message.FrameId ?? 0;
+            if (total <= 0 || total > LanMedia.MaxChunksPerTransfer || index < 0 || index >= total)
+            {
+                connection.ResetScreenFrame();
+                return;
+            }
+
+            byte[] data;
+            try
+            {
+                var payload = message.Payload ?? string.Empty;
+                if (payload.Length == 0)
+                {
+                    connection.ResetScreenFrame();
+                    return;
+                }
+                data = Convert.FromBase64String(payload);
+            }
+            catch (FormatException)
+            {
+                connection.ResetScreenFrame();
+                return;
+            }
+
+            if (data.Length == 0 || data.Length > LanMedia.ChunkBytes)
+            {
+                connection.ResetScreenFrame();
+                return;
+            }
+
+            if (index == 0)
+            {
+                connection.ResetScreenFrame();
+                connection.Screen = new ScreenAssembly
+                {
+                    StreamId = streamId,
+                    FrameId = frameId,
+                    ExpectedIndex = 0,
+                    ChunkTotal = total,
+                    Buffer = new MemoryStream(),
+                };
+            }
+
+            var assembly = connection.Screen;
+            if (assembly == null
+                || !string.Equals(assembly.StreamId, streamId, StringComparison.OrdinalIgnoreCase)
+                || assembly.FrameId != frameId
+                || assembly.ExpectedIndex != index
+                || assembly.ChunkTotal != total)
+            {
+                connection.ResetScreenFrame();
+                return;
+            }
+
+            if (assembly.Buffer.Length + data.Length > LanMedia.MaxScreenFrameBytes)
+            {
+                connection.ResetScreenFrame();
+                return;
+            }
+
+            assembly.Buffer.Write(data, 0, data.Length);
+            assembly.ExpectedIndex++;
+
+            if (assembly.ExpectedIndex >= assembly.ChunkTotal)
+            {
+                var frameBytes = assembly.Buffer.ToArray();
+                connection.ResetScreenFrame();
+                RaiseScreenFrame(new LanScreenFrame
+                {
+                    ClientId = clientId,
+                    Jpeg = frameBytes,
+                    AtUtc = DateTime.UtcNow,
+                });
+            }
+        }
+
+        private void RaiseScreenFrame(LanScreenFrame frame)
+        {
+            try
+            {
+                ScreenFrame?.Invoke(frame);
+            }
+            catch
+            {
             }
         }
 
@@ -419,6 +769,15 @@ namespace LabsyncMaster
             Stop();
         }
 
+        private sealed class ScreenAssembly
+        {
+            public string StreamId;
+            public long FrameId;
+            public int ExpectedIndex;
+            public int ChunkTotal;
+            public MemoryStream Buffer;
+        }
+
         private sealed class ClientConnection : IDisposable
         {
             private readonly TcpClient _tcp;
@@ -429,8 +788,16 @@ namespace LabsyncMaster
 
             public LanClientInfo Info { get; set; }
             public DateTime LastSeenUtc { get; private set; }
+            public ScreenAssembly Screen { get; set; }
 
             public string DisplayName => Info?.DisplayName ?? "Unknown PC";
+
+            public void ResetScreenFrame()
+            {
+                var screen = Screen;
+                Screen = null;
+                try { screen?.Buffer?.Dispose(); } catch { }
+            }
 
             public ClientConnection(TcpClient tcp, byte[] key)
             {
@@ -521,6 +888,7 @@ namespace LabsyncMaster
 
             public void Dispose()
             {
+                ResetScreenFrame();
                 Close();
                 try { _reader.Dispose(); } catch { }
                 try { _writer.Dispose(); } catch { }

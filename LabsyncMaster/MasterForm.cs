@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -28,12 +30,26 @@ namespace LabsyncMaster
         private Button _restartButton;
         private Button _shutdownButton;
         private Button _infoButton;
+        private Button _shareButton;
+        private Button _wallButton;
         private Button _syncButton;
         private Button _settingsButton;
         private Button _switchButton;
         private Button _passwordButton;
         private Button _accountsButton;
         private Button _updateButton;
+        private ContextMenuStrip _clientMenu;
+        private ToolStripLabel _menuHeader;
+        private ToolStripMenuItem _menuLockButton;
+        private ToolStripMenuItem _menuUnlockButton;
+        private ToolStripMenuItem _menuRestartButton;
+        private ToolStripMenuItem _menuShutdownButton;
+        private ToolStripMenuItem _menuInfoButton;
+        private ToolStripMenuItem _menuViewScreenButton;
+        private ToolStripMenuItem _menuSendFileButton;
+        private readonly Dictionary<string, MasterScreenViewerForm> _viewers =
+            new Dictionary<string, MasterScreenViewerForm>(StringComparer.OrdinalIgnoreCase);
+        private MasterScreenWallForm _wallForm;
         private System.Windows.Forms.Timer _contextTimer;
         private bool _busy;
         private bool _refreshingContext;
@@ -85,6 +101,15 @@ namespace LabsyncMaster
                 AutoSize = true,
                 Location = new Point(14, 12),
             });
+            gridHeader.Controls.Add(new Label
+            {
+                Text = "Right-click a PC to view its screen, send a file, or send a command",
+                ForeColor = MasterTheme.Muted,
+                Font = new Font("Segoe UI", 9),
+                Dock = DockStyle.Right,
+                Width = 430,
+                TextAlign = ContentAlignment.MiddleRight,
+            });
             gridHeader.Controls.Add(new Panel
             {
                 Dock = DockStyle.Bottom,
@@ -130,6 +155,10 @@ namespace LabsyncMaster
             AddColumn("Version", 75);
             AddColumn("Last seen", 90);
 
+            _clientMenu = BuildClientMenu();
+            _grid.ContextMenuStrip = _clientMenu;
+            _grid.CellMouseDown += Grid_CellMouseDown;
+
             gridCard.Controls.Add(_grid);
             gridCard.Controls.Add(gridHeader);
 
@@ -174,24 +203,28 @@ namespace LabsyncMaster
             {
                 Dock = DockStyle.Top,
                 Height = 50,
-                Padding = new Padding(18, 10, 18, 0),
+                Padding = new Padding(8, 10, 8, 0),
                 WrapContents = false,
                 BackColor = Color.White,
             };
 
-            _lockButton = CreatePrimaryButton("Lock All", 112);
+            _lockButton = CreatePrimaryButton("Lock All", 92);
             _lockButton.Click += async (s, e) => await RunBulkAsync("lock", false);
-            _unlockButton = CreatePrimaryButton("Unlock All", 112);
+            _unlockButton = CreatePrimaryButton("Unlock All", 104);
             _unlockButton.Click += async (s, e) => await RunBulkAsync("unlock", false);
-            _restartButton = CreateSecondaryButton("Restart All", 118);
+            _restartButton = CreateSecondaryButton("Restart All", 86);
             _restartButton.Click += async (s, e) => await RunBulkAsync("restart", true);
-            _shutdownButton = CreateSecondaryButton("Shutdown All", 122);
+            _shutdownButton = CreateSecondaryButton("Shutdown All", 96);
             _shutdownButton.Click += async (s, e) => await RunBulkAsync("shutdown", true);
-            _infoButton = CreateSecondaryButton("Get Info", 104);
+            _infoButton = CreateSecondaryButton("Get Info", 74);
             _infoButton.Click += async (s, e) => await RunBulkAsync("info", false);
-            _syncButton = CreateSecondaryButton("Sync Admin Password", 168);
+            _shareButton = CreateSecondaryButton("Share File to All", 144);
+            _shareButton.Click += async (s, e) => await ShareFileAsync(true);
+            _wallButton = CreateSecondaryButton("Live Monitor", 100);
+            _wallButton.Click += async (s, e) => await OpenLiveMonitorAsync();
+            _syncButton = CreateSecondaryButton("Sync Admin Password", 152);
             _syncButton.Click += async (s, e) => await SyncAdminPasswordAsync();
-            _settingsButton = CreateSecondaryButton("Network Settings", 152);
+            _settingsButton = CreateSecondaryButton("Network Settings", 126);
             _settingsButton.Click += (s, e) => OpenSettings();
 
             actions.Controls.Add(_lockButton);
@@ -199,6 +232,8 @@ namespace LabsyncMaster
             actions.Controls.Add(_restartButton);
             actions.Controls.Add(_shutdownButton);
             actions.Controls.Add(_infoButton);
+            actions.Controls.Add(_shareButton);
+            actions.Controls.Add(_wallButton);
             actions.Controls.Add(_syncButton);
             actions.Controls.Add(_settingsButton);
 
@@ -337,6 +372,121 @@ namespace LabsyncMaster
             Controls.Add(header);
         }
 
+        private ContextMenuStrip BuildClientMenu()
+        {
+            var menu = new ContextMenuStrip
+            {
+                ShowImageMargin = false,
+                Font = new Font("Segoe UI", 9.5f),
+                BackColor = Color.White,
+            };
+
+            _menuHeader = new ToolStripLabel("Send to selected PC")
+            {
+                ForeColor = MasterTheme.Muted,
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            };
+            menu.Items.Add(_menuHeader);
+            menu.Items.Add(new ToolStripSeparator());
+
+            _menuLockButton = CreateMenuCommand("Lock this PC", "lock");
+            _menuUnlockButton = CreateMenuCommand("Unlock this PC", "unlock");
+            _menuRestartButton = CreateMenuCommand("Restart this PC", "restart");
+            _menuShutdownButton = CreateMenuCommand("Shutdown this PC", "shutdown");
+            _menuInfoButton = CreateMenuCommand("Get Info", "info");
+            _menuViewScreenButton = new ToolStripMenuItem("View Screen")
+            {
+                ForeColor = MasterTheme.Text,
+                Padding = new Padding(4, 3, 4, 3),
+            };
+            _menuViewScreenButton.Click += async (s, e) => await OpenScreenViewerAsync();
+            _menuSendFileButton = new ToolStripMenuItem("Send File to This PC...")
+            {
+                ForeColor = MasterTheme.Text,
+                Padding = new Padding(4, 3, 4, 3),
+            };
+            _menuSendFileButton.Click += async (s, e) => await ShareFileAsync(false);
+
+            menu.Items.Add(_menuLockButton);
+            menu.Items.Add(_menuUnlockButton);
+            menu.Items.Add(_menuRestartButton);
+            menu.Items.Add(_menuShutdownButton);
+            menu.Items.Add(_menuInfoButton);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(_menuViewScreenButton);
+            menu.Items.Add(_menuSendFileButton);
+            menu.Opening += ClientMenu_Opening;
+
+            return menu;
+        }
+
+        private ToolStripMenuItem CreateMenuCommand(string text, string commandType)
+        {
+            var item = new ToolStripMenuItem(text)
+            {
+                Tag = commandType,
+                ForeColor = MasterTheme.Text,
+                Padding = new Padding(4, 3, 4, 3),
+            };
+            item.Click += async (s, e) => await RunSingleCommandAsync(commandType);
+            return item;
+        }
+
+        private void Grid_CellMouseDown(object sender, DataGridViewCellMouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Right || e.RowIndex < 0 || e.RowIndex >= _grid.Rows.Count)
+            {
+                return;
+            }
+
+            _grid.ClearSelection();
+            _grid.Rows[e.RowIndex].Selected = true;
+            _grid.CurrentCell = _grid.Rows[e.RowIndex].Cells[0];
+        }
+
+        private void ClientMenu_Opening(object sender, CancelEventArgs e)
+        {
+            var client = GetSelectedClient();
+            if (client == null || _busy || _server == null)
+            {
+                e.Cancel = true;
+                return;
+            }
+
+            var cursor = _grid.PointToClient(Cursor.Position);
+            var hit = _grid.HitTest(cursor.X, cursor.Y);
+            if (hit.RowIndex < 0)
+            {
+                e.Cancel = true;
+                return;
+            }
+
+            _menuHeader.Text = "Send command to " + client.DisplayName;
+            _menuRestartButton.Visible = _session.IsAdministrator;
+            _menuShutdownButton.Visible = _session.IsAdministrator;
+            _menuInfoButton.Visible = _session.IsAdministrator;
+            _menuViewScreenButton.Visible = true;
+            _menuSendFileButton.Visible = true;
+        }
+
+        private LanClientInfo GetSelectedClient()
+        {
+            var row = _grid.CurrentRow;
+            if (row == null || !row.Selected)
+            {
+                return null;
+            }
+
+            var clientId = row.Tag as string;
+            if (string.IsNullOrWhiteSpace(clientId))
+            {
+                return null;
+            }
+
+            return _visibleClients.FirstOrDefault(c =>
+                string.Equals(c.ClientId, clientId, StringComparison.OrdinalIgnoreCase));
+        }
+
         private void ApplyRoleUi()
         {
             _roleLabel.Text = _session.IsAdministrator
@@ -347,6 +497,7 @@ namespace LabsyncMaster
             {
                 _lockButton.Text = "Lock My Lab";
                 _unlockButton.Text = "Unlock My Lab";
+                _shareButton.Text = "Share File to My Lab";
                 _restartButton.Visible = false;
                 _shutdownButton.Visible = false;
                 _infoButton.Visible = false;
@@ -355,10 +506,16 @@ namespace LabsyncMaster
                 _passwordButton.Visible = false;
                 _accountsButton.Visible = false;
                 _updateButton.Visible = false;
+                _menuRestartButton.Visible = false;
+                _menuShutdownButton.Visible = false;
+                _menuInfoButton.Visible = false;
                 _scopeLabel.Text = "Schedule: loading...";
             }
             else
             {
+                _lockButton.Text = "Lock All";
+                _unlockButton.Text = "Unlock All";
+                _shareButton.Text = "Share File to All";
                 _scopeLabel.Text = "Scope: all connected clients";
             }
         }
@@ -389,7 +546,7 @@ namespace LabsyncMaster
                 Text = text,
                 Width = width,
                 Height = 34,
-                Margin = new Padding(0, 0, 8, 0),
+                Margin = new Padding(0, 0, 4, 0),
                 BackColor = MasterTheme.Maroon,
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
@@ -408,7 +565,7 @@ namespace LabsyncMaster
                 Text = text,
                 Width = width,
                 Height = 34,
-                Margin = new Padding(0, 0, 8, 0),
+                Margin = new Padding(0, 0, 4, 0),
                 BackColor = Color.White,
                 ForeColor = MasterTheme.Maroon,
                 FlatStyle = FlatStyle.Flat,
@@ -635,6 +792,8 @@ namespace LabsyncMaster
 
             var server = _server;
             _server = null;
+            CloseWallIfOpen();
+            CloseAllViewers();
             if (server == null)
             {
                 return;
@@ -738,6 +897,7 @@ namespace LabsyncMaster
                         : client.LastSeenUtc.ToLocalTime().ToString("HH:mm:ss"));
 
                 var row = _grid.Rows[index];
+                row.Tag = client.ClientId;
                 var locked = string.Equals(client.LockState, "locked", StringComparison.OrdinalIgnoreCase);
                 row.Cells[5].Style.ForeColor = locked ? MasterTheme.Danger : MasterTheme.Success;
                 row.Cells[5].Style.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
@@ -746,6 +906,12 @@ namespace LabsyncMaster
                     : MasterTheme.Muted;
             }
 
+            CloseOrphanViewers();
+            var wall = _wallForm;
+            if (wall != null && !wall.IsDisposed)
+            {
+                wall.UpdateClients(_visibleClients.ToList());
+            }
             UpdateStatus();
         }
 
@@ -853,6 +1019,518 @@ namespace LabsyncMaster
             _scopeLabel.Text = active.Count == 0
                 ? "Schedule: no active laboratory"
                 : "Schedule: " + string.Join(", ", active.Select(lab => lab.Code + " - " + lab.Name));
+        }
+
+        private async Task RunSingleCommandAsync(string type)
+        {
+            if (_busy)
+            {
+                return;
+            }
+
+            var server = _server;
+            if (server == null)
+            {
+                MessageBox.Show(this, "The Master PC listener is not running.", "Master PC",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            if (_session.IsTeacher
+                && !string.Equals(type, "lock", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(type, "unlock", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            var client = GetSelectedClient();
+            if (client == null)
+            {
+                MessageBox.Show(this, "Select a client PC first.", "Master PC",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            _busy = true;
+            SetBusy(true);
+            try
+            {
+                if (_session.IsTeacher)
+                {
+                    var refreshed = await RefreshTeacherContextAsync(true);
+                    if (!refreshed)
+                    {
+                        return;
+                    }
+
+                    client = _visibleClients.FirstOrDefault(c =>
+                        string.Equals(c.ClientId, client.ClientId, StringComparison.OrdinalIgnoreCase));
+                    if (client == null)
+                    {
+                        MessageBox.Show(this,
+                            "That PC is no longer in your active scheduled laboratory.", "Master PC",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+                }
+
+                if (type == "restart" || type == "shutdown")
+                {
+                    var verb = type == "restart" ? "restart" : "shut down";
+                    if (MessageBox.Show(this,
+                            "This will " + verb + " " + client.DisplayName +
+                            " (" + client.Hostname + ").\r\n\r\nContinue?",
+                            "Master PC", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                    {
+                        return;
+                    }
+                }
+
+                ISet<string> targetIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    client.ClientId,
+                };
+                var result = await server.SendBulkCommandAsync(type, null, targetIds);
+                var actor = _session.IsTeacher ? "Teacher " + _session.DisplayName : "Administrator";
+                AppendLog(actor + ": " + (result.Sent > 0
+                    ? type + " sent to " + client.DisplayName + "."
+                    : type + " could not be sent to " + client.DisplayName + "."));
+                RefreshClients();
+            }
+            catch (Exception ex)
+            {
+                AppendLog("Command failed: " + ex.Message);
+                MessageBox.Show(this, ex.Message, "Master PC", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                _busy = false;
+                SetBusy(false);
+            }
+        }
+
+        private async Task OpenScreenViewerAsync()
+        {
+            if (_busy)
+            {
+                return;
+            }
+
+            var server = _server;
+            if (server == null)
+            {
+                MessageBox.Show(this, "The Master PC listener is not running.", "Master PC",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            var client = GetSelectedClient();
+            if (client == null)
+            {
+                MessageBox.Show(this, "Select a client PC first.", "Master PC",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            MasterScreenViewerForm existing;
+            if (_viewers.TryGetValue(client.ClientId, out existing) && existing != null && !existing.IsDisposed)
+            {
+                existing.Activate();
+                return;
+            }
+
+            _busy = true;
+            SetBusy(true);
+            try
+            {
+                if (_session.IsTeacher)
+                {
+                    var refreshed = await RefreshTeacherContextAsync(true);
+                    if (!refreshed)
+                    {
+                        return;
+                    }
+
+                    client = _visibleClients.FirstOrDefault(c =>
+                        string.Equals(c.ClientId, client.ClientId, StringComparison.OrdinalIgnoreCase));
+                    if (client == null)
+                    {
+                        MessageBox.Show(this,
+                            "That PC is no longer in your active scheduled laboratory.", "Master PC",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+                }
+
+                CloseWallIfOpen();
+
+                if (_viewers.TryGetValue(client.ClientId, out existing) && existing != null && !existing.IsDisposed)
+                {
+                    existing.Activate();
+                    return;
+                }
+
+                var clientId = client.ClientId;
+                var displayName = client.DisplayName;
+                var hostname = client.Hostname;
+                var actor = _session.IsTeacher ? "Teacher " + _session.DisplayName : "Administrator";
+
+                var streamId = await server.StartScreenStreamAsync(clientId);
+                if (string.IsNullOrEmpty(streamId))
+                {
+                    AppendLog(actor + ": screen view could not be started for " + displayName + ".");
+                    MessageBox.Show(this, displayName + " is no longer connected.", "Screen View",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    RefreshClients();
+                    return;
+                }
+
+                var viewer = new MasterScreenViewerForm(server, clientId, displayName, hostname, streamId);
+                _viewers[clientId] = viewer;
+                viewer.FormClosed += (s, e) =>
+                {
+                    MasterScreenViewerForm removed;
+                    if (_viewers.TryGetValue(clientId, out removed) && ReferenceEquals(removed, viewer))
+                    {
+                        _viewers.Remove(clientId);
+                    }
+                };
+                viewer.Show(this);
+                AppendLog(actor + ": viewing screen of " + displayName + ".");
+            }
+            catch (Exception ex)
+            {
+                AppendLog("Screen view failed: " + ex.Message);
+                MessageBox.Show(this, ex.Message, "Screen View", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                _busy = false;
+                SetBusy(false);
+            }
+        }
+
+        private async Task OpenLiveMonitorAsync()
+        {
+            if (_busy)
+            {
+                return;
+            }
+
+            var server = _server;
+            if (server == null)
+            {
+                MessageBox.Show(this, "The Master PC listener is not running.", "Master PC",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            var openWall = _wallForm;
+            if (openWall != null && !openWall.IsDisposed)
+            {
+                if (openWall.WindowState == FormWindowState.Minimized)
+                {
+                    openWall.WindowState = FormWindowState.Normal;
+                }
+                openWall.Activate();
+                return;
+            }
+
+            _busy = true;
+            SetBusy(true);
+            try
+            {
+                if (_session.IsTeacher)
+                {
+                    var refreshed = await RefreshTeacherContextAsync(true);
+                    if (!refreshed)
+                    {
+                        return;
+                    }
+                    if (GetActiveLaboratoryCodes().Count == 0)
+                    {
+                        MessageBox.Show(this, "You have no active scheduled laboratory right now.", "Live Monitor",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+                }
+
+                if (_server != server)
+                {
+                    return;
+                }
+
+                CloseAllViewers();
+
+                var form = new MasterScreenWallForm(server, _session.IsTeacher, () => _visibleClients.ToList());
+                _wallForm = form;
+                form.FormClosed += (s, e) =>
+                {
+                    if (ReferenceEquals(_wallForm, form))
+                    {
+                        _wallForm = null;
+                    }
+                };
+                try
+                {
+                    form.Show(this);
+                }
+                catch
+                {
+                    if (ReferenceEquals(_wallForm, form))
+                    {
+                        _wallForm = null;
+                    }
+                    try { form.Dispose(); } catch { }
+                    throw;
+                }
+
+                var actor = _session.IsTeacher ? "Teacher " + _session.DisplayName : "Administrator";
+                var scope = _session.IsTeacher ? "active laboratory" : "all connected PCs";
+                AppendLog(actor + ": opened Live Monitor for " + scope + " (" + _visibleClients.Count + " PC(s)).");
+            }
+            catch (Exception ex)
+            {
+                AppendLog("Live Monitor failed: " + ex.Message);
+                MessageBox.Show(this, ex.Message, "Live Monitor", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                _busy = false;
+                SetBusy(false);
+            }
+        }
+
+        private async Task ShareFileAsync(bool bulk)
+        {
+            if (_busy)
+            {
+                return;
+            }
+
+            var server = _server;
+            if (server == null)
+            {
+                MessageBox.Show(this, "The Master PC listener is not running.", "Master PC",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            LanClientInfo singleClient = null;
+            if (!bulk)
+            {
+                singleClient = GetSelectedClient();
+                if (singleClient == null)
+                {
+                    MessageBox.Show(this, "Select a client PC first.", "Master PC",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+            }
+
+            _busy = true;
+            SetBusy(true);
+            try
+            {
+                if (_session.IsTeacher)
+                {
+                    var refreshed = await RefreshTeacherContextAsync(true);
+                    if (!refreshed)
+                    {
+                        return;
+                    }
+
+                    if (bulk)
+                    {
+                        if (GetActiveLaboratoryCodes().Count == 0)
+                        {
+                            MessageBox.Show(this, "You have no active scheduled laboratory right now.", "Master PC",
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        singleClient = _visibleClients.FirstOrDefault(c =>
+                            string.Equals(c.ClientId, singleClient.ClientId, StringComparison.OrdinalIgnoreCase));
+                        if (singleClient == null)
+                        {
+                            MessageBox.Show(this,
+                                "That PC is no longer in your active scheduled laboratory.", "Master PC",
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return;
+                        }
+                    }
+                }
+
+                ISet<string> targetIds;
+                int targetCount;
+                string targetLabel;
+                if (bulk)
+                {
+                    if (_session.IsTeacher)
+                    {
+                        targetIds = new HashSet<string>(
+                            _visibleClients.Select(client => client.ClientId),
+                            StringComparer.OrdinalIgnoreCase);
+                        targetCount = targetIds.Count;
+                        if (targetCount == 0)
+                        {
+                            MessageBox.Show(this, "No connected clients are in your active laboratory.", "Master PC",
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return;
+                        }
+                        targetLabel = "your active laboratory";
+                    }
+                    else
+                    {
+                        targetIds = null;
+                        targetCount = server.GetClients().Count;
+                        if (targetCount == 0)
+                        {
+                            MessageBox.Show(this, "No client PCs are connected.", "Master PC",
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return;
+                        }
+                        targetLabel = "all connected client PCs";
+                    }
+                }
+                else
+                {
+                    targetIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { singleClient.ClientId };
+                    targetCount = 1;
+                    targetLabel = singleClient.DisplayName + " (" + singleClient.Hostname + ")";
+                }
+
+                string filePath;
+                using (var picker = new OpenFileDialog
+                {
+                    Title = bulk ? "Share a file with " + targetLabel : "Send a file to " + targetLabel,
+                    Filter = "All files (*.*)|*.*",
+                    CheckFileExists = true,
+                    Multiselect = false,
+                })
+                {
+                    if (picker.ShowDialog(this) != DialogResult.OK)
+                    {
+                        return;
+                    }
+                    filePath = picker.FileName;
+                }
+
+                var info = new FileInfo(filePath);
+                if (!info.Exists)
+                {
+                    MessageBox.Show(this, "The selected file no longer exists.", "Share File",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                if (info.Length > LanMedia.MaxFileBytes)
+                {
+                    MessageBox.Show(this, "The file is too large to share. The maximum is 1 GB.", "Share File",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                var fileSize = info.Length;
+                var fileName = info.Name;
+                var targetPhrase = bulk
+                    ? targetCount + " connected PC(s)" +
+                      (_session.IsTeacher ? " in your active laboratory" : string.Empty)
+                    : targetLabel;
+                if (MessageBox.Show(this,
+                        "Send \"" + fileName + "\" (" + FormatFileSize(fileSize) + ") to " + targetPhrase + "?",
+                        "Share File", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                {
+                    return;
+                }
+
+                using (var progress = new MasterFileShareForm(server, filePath, fileSize, targetIds, targetCount))
+                {
+                    progress.ShowDialog(this);
+                    var actor = _session.IsTeacher ? "Teacher " + _session.DisplayName : "Administrator";
+                    AppendLog(actor + ": " + progress.Summary);
+                    if (progress.Failed)
+                    {
+                        MessageBox.Show(this, progress.Summary, "Share File",
+                            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                }
+
+                RefreshClients();
+            }
+            catch (Exception ex)
+            {
+                AppendLog("File sharing failed: " + ex.Message);
+                MessageBox.Show(this, ex.Message, "Share File", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                _busy = false;
+                SetBusy(false);
+            }
+        }
+
+        private void CloseWallIfOpen()
+        {
+            var wall = _wallForm;
+            _wallForm = null;
+            if (wall != null && !wall.IsDisposed)
+            {
+                try { wall.Close(); } catch { }
+            }
+        }
+
+        private void CloseAllViewers()
+        {
+            if (_viewers.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var viewer in _viewers.Values.ToList())
+            {
+                try { viewer.Close(); } catch { }
+            }
+            _viewers.Clear();
+        }
+
+        private void CloseOrphanViewers()
+        {
+            if (_viewers.Count == 0)
+            {
+                return;
+            }
+
+            var visibleIds = new HashSet<string>(
+                _visibleClients.Select(client => client.ClientId),
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in _viewers.ToList())
+            {
+                if (!visibleIds.Contains(pair.Key))
+                {
+                    try { pair.Value.Close(); } catch { }
+                    _viewers.Remove(pair.Key);
+                }
+            }
+        }
+
+        private static string FormatFileSize(long bytes)
+        {
+            if (bytes < 1024)
+            {
+                return bytes + " B";
+            }
+            if (bytes < 1024L * 1024)
+            {
+                return (bytes / 1024.0).ToString("0.0") + " KB";
+            }
+            if (bytes < 1024L * 1024 * 1024)
+            {
+                return (bytes / (1024.0 * 1024.0)).ToString("0.0") + " MB";
+            }
+            return (bytes / (1024.0 * 1024.0 * 1024.0)).ToString("0.00") + " GB";
         }
 
         private async Task RunBulkAsync(string type, bool confirm)
@@ -1039,6 +1717,8 @@ namespace LabsyncMaster
             _restartButton.Enabled = !busy;
             _shutdownButton.Enabled = !busy;
             _infoButton.Enabled = !busy;
+            _shareButton.Enabled = !busy;
+            _wallButton.Enabled = !busy;
             _syncButton.Enabled = !busy;
             _settingsButton.Enabled = !busy;
             _switchButton.Enabled = !busy;
